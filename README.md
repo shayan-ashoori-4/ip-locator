@@ -17,7 +17,8 @@ A small macOS app that keeps your Mac from going online with an Iranian IP (**Gu
 - Minimize it to the Dock (`–`), or move it to the menu bar (⋯ → **Move to Menu Bar**). The menu bar icon's menu shows the same details plus live download and upload speed. A lock beside the icon shows the app's own VPN: green while connected, yellow while it connects or reconnects.
 - **Guard**: while your IP is in Iran, block the whole internet or close the apps you choose (see below).
 - **VPN**: Cisco AnyConnect servers, with Microsoft ADFS sign-in and 2FA codes filled in for you (see below).
-- Settings (`⌘,`): **Reset Everything…** (start over as if never installed), how the app opens, whether it shows in the Dock (off: menu bar only), whether the menu bar icon is always there, and light, dark or system appearance.
+- **Rules**: block the addresses you choose, always or whenever the Mac is not on a network you trust, such as your company's VPN or Wi-Fi (see below).
+- Settings (`⌘,`): **Reset Everything…** (start over as if never installed), whether the app opens when you log in, how it opens, whether it shows in the Dock (off: menu bar only), whether the menu bar icon is always there, and light, dark or system appearance.
 
 ## Install
 
@@ -120,6 +121,32 @@ To remove the VPN helper:
 sudo rm -rf /Library/PrivilegedHelperTools/iplocator-vpn /Library/PrivilegedHelperTools/iplocator-vpn-root /etc/sudoers.d/iplocator-vpn
 ```
 
+## Rules
+
+Settings → **Rules** blocks addresses of your choice, apart from Guard and whatever your IP is. Each rule has a name, a list of host names, IP addresses or ranges (`203.0.113.0/24`), and one of two modes:
+
+- **Block unless on the trusted network**: reachable only while the Mac is on the network you trust, and only through it. For example, a service you may use from the company network but not from home.
+- **Always block**: never reachable.
+
+The **trusted network** is set once, below the list:
+
+- **Trusted VPN**: how the tunnel's address starts, like `10.8.`. The VPN counts while it carries all traffic (it is the default route).
+- **Trusted Wi-Fi**: the DHCP domain the network hands out, like `corp.example.com`, and how its DHCP server's address starts, like `172.20.`. Fill in one or both; what is filled in must match. Ethernet counts the same way.
+
+**Add…** has a ready-made list for Claude and Anthropic. The **Now** line and the menu show what the rules are doing: `allowed (VPN, utun6)`, `blocked (not on the trusted network)` or `always blocked`.
+
+- Rules last while IP Guard is open. Tick **Keep the rules in force after IP Guard quits and after a restart** and a LaunchDaemon (`/Library/LaunchDaemons/local.ipguard.rules.plist`) runs them instead: every 10 seconds and when the network changes, with or without the app. Untick it, or turn every rule off, and it is removed.
+- Blocking goes by IP address: a host name is looked up (every 10 seconds) and the addresses it ever answered with are blocked. A host name does not cover its subdomains; list each one. Other sites on the same address are blocked with it.
+- A blocked connection is refused at once: besides the `pf` rules, each blocked address gets a reject route. (Through some VPN tunnels the firewall's own refusal never arrives, and the connection would hang until it times out.)
+- Traffic that goes through a proxy-mode VPN is not seen: the rules only see the proxy's address.
+- The first time, macOS asks for your password once, for the same firewall helper Guard uses. The rules are kept in `/var/db/iplocator-rules`.
+
+To remove the rules by hand:
+
+```bash
+sudo /Library/PrivilegedHelperTools/iplocator-firewall rules-off
+```
+
 ## How it works
 
 - Public IP: [ipify](https://www.ipify.org), with [icanhazip](https://icanhazip.com) and [ifconfig.me](https://ifconfig.me) as fallbacks.
@@ -129,9 +156,10 @@ sudo rm -rf /Library/PrivilegedHelperTools/iplocator-vpn /Library/PrivilegedHelp
 ## Files
 
 - `main.swift`: the app.
+- `VPN/Rules.swift`, `VPN/LoginItem.swift`: the rules handed to the firewall helper, and the LaunchAgent for opening at login.
 - `VPN/`: TOTP codes, 2FA import (text, `otpauth://`, Google Authenticator export QR, camera), the Secure Enclave secret store, ADFS sign-in, openconnect output.
 - `keychain/`: `IPGuardKeychain`, used only to move VPN secrets saved by older versions out of the Keychain.
-- `firewall.sh`: the Guard firewall helper.
+- `firewall.sh`: the firewall helper, for Guard and for Rules (`rules-set`, `rules-run`, `rules-show`, `rules-off`).
 - `iplocator-vpn-root`: the VPN helper.
 - `bundle-openconnect.sh`: puts openconnect and its libraries into the app.
 - `build.sh`: builds the app, its icon, the optional login item and the release files.

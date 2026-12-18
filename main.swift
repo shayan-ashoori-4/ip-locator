@@ -589,16 +589,24 @@ func touchID(_ reason: String, then done: @escaping (Bool, String) -> Void) {
 let oldBundleID = "local.iplocator"
 let helperPath = "/Library/PrivilegedHelperTools/iplocator-firewall"
 let sudoersPath = "/etc/sudoers.d/iplocator"
+/// Where the helper keeps the rules of Settings → Rules, and what it decided ("state").
+let rulesStateDir = "/var/db/iplocator-rules"
 
 @discardableResult
-func runHelper(_ args: [String]) -> (ok: Bool, out: String) {
+func runHelper(_ args: [String], input: String? = nil) -> (ok: Bool, out: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
     p.arguments = ["-n", helperPath] + args
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = pipe
+    let stdin = input.map { _ in Pipe() }
+    if let stdin { p.standardInput = stdin }
     do { try p.run() } catch { return (false, "\(error)") }
+    if let stdin, let input {
+        stdin.fileHandleForWriting.write(Data(input.utf8))
+        try? stdin.fileHandleForWriting.close()
+    }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return (p.terminationStatus == 0,
@@ -804,6 +812,144 @@ final class SecretReveal: NSObject, NSTextFieldDelegate {
     }
 }
 
+// MARK: - Rules (Settings → Rules)
+
+final class RulesListController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    var rules: [BlockRule]
+    let onChange: ([BlockRule]) -> Void
+    let table = NSTableView()
+    private var editName: NSTextField?
+    private var editTargets: NSTextView?
+
+    init(rules: [BlockRule], onChange: @escaping ([BlockRule]) -> Void) {
+        self.rules = rules
+        self.onChange = onChange
+        super.init()
+        let col = NSTableColumn(identifier: .init("rule"))
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        table.headerView = nil
+        table.rowHeight = 26
+        table.usesAlternatingRowBackgroundColors = true
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(editSelected)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rules.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let rule = rules[row]
+        let box = NSButton(checkboxWithTitle: "", target: self, action: #selector(boxClicked(_:)))
+        box.state = rule.enabled ? .on : .off
+        box.tag = row
+        let name = NSTextField(labelWithString: rule.name)
+        name.font = .systemFont(ofSize: 13, weight: .medium)
+        name.lineBreakMode = .byTruncatingTail
+        let count = ruleTargets(rule.targets).count
+        let detail = NSTextField(labelWithString:
+            (rule.always ? "always blocked" : "blocked off the trusted network") + " · \(count) address\(count == 1 ? "" : "es")")
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+        detail.lineBreakMode = .byTruncatingTail
+        let cell = NSStackView(views: [box, name, detail])
+        cell.spacing = 6
+        cell.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        return cell
+    }
+
+    @objc func boxClicked(_ b: NSButton) {
+        guard b.tag < rules.count else { return }
+        rules[b.tag].enabled = b.state == .on
+        onChange(rules)
+    }
+
+    @objc func add() { edit(nil) }
+
+    @objc func remove() {
+        let row = table.selectedRow
+        guard row >= 0, row < rules.count else { return }
+        rules.remove(at: row)
+        table.reloadData()
+        onChange(rules)
+    }
+
+    @objc func editSelected() {
+        let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
+        if row >= 0, row < rules.count { edit(row) }
+    }
+
+    @objc func fillClaude() {
+        editTargets?.string = claudePresetTargets
+        if editName?.stringValue.isEmpty == true { editName?.stringValue = "Claude" }
+    }
+
+    func edit(_ index: Int?) {
+        let rule = index.map { rules[$0] } ?? BlockRule(name: "", enabled: true, always: false, targets: "")
+        let name = NSTextField(string: rule.name)
+        name.placeholderString = "Name, like Claude"
+        let when = NSPopUpButton()
+        when.addItems(withTitles: ["Block unless on the trusted network", "Always block"])
+        when.selectItem(at: rule.always ? 1 : 0)
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
+        text.string = rule.targets
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.isRichText = false
+        text.isAutomaticQuoteSubstitutionEnabled = false
+        text.isAutomaticDashSubstitutionEnabled = false
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
+        scroll.documentView = text
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let hint = NSTextField(wrappingLabelWithString:
+            "Host names, IP addresses or ranges (203.0.113.0/24), one per line or separated by spaces. "
+            + "A host name does not cover its subdomains: list each one.")
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.preferredMaxLayoutWidth = 380
+        let preset = NSButton(title: "Fill In Claude / Anthropic", target: self, action: #selector(fillClaude))
+        editName = name
+        editTargets = text
+        let stack = NSStackView(views: [name, when, scroll, hint, preset])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        for v in [name, scroll] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        }
+        scroll.heightAnchor.constraint(equalToConstant: 120).isActive = true
+        stack.setFrameSize(stack.fittingSize)
+
+        let a = NSAlert()
+        a.messageText = index == nil ? "New rule" : "Edit rule"
+        a.accessoryView = stack
+        a.addButton(withTitle: "Save")
+        a.addButton(withTitle: "Cancel")
+        a.window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)  // above Settings
+        a.window.initialFirstResponder = name
+        NSApp.activate(ignoringOtherApps: true)
+        let answer = a.runModal()
+        editName = nil
+        editTargets = nil
+        guard answer == .alertFirstButtonReturn else { return }
+        let targets = ruleTargets(text.string)
+        guard !targets.isEmpty else { return }
+        var new = rule
+        let typed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        new.name = typed.isEmpty ? targets[0] : typed
+        new.always = when.indexOfSelectedItem == 1
+        new.targets = targets.joined(separator: "\n")
+        if let index { rules[index] = new } else { rules.append(new) }
+        table.reloadData()
+        onChange(rules)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabViewDelegate {
     var panel: NSPanel!
     let dot = NSView()
@@ -906,6 +1052,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
     var settingsWindow: NSWindow?
     var appList: AppListController?
     var settingsTabs: NSTabView?
+    // Settings → Rules: addresses blocked always, or unless the Mac is on the trusted network (VPN/Rules.swift).
+    var rules: [BlockRule] {
+        get {
+            (defaults.string(forKey: "rules")?.data(using: .utf8))
+                .flatMap { try? JSONDecoder().decode([BlockRule].self, from: $0) } ?? []
+        }
+        set { defaults.set((try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) }, forKey: "rules") }
+    }
+    var trustedNetwork: TrustedNetwork {
+        get {
+            TrustedNetwork(vpnPrefix: defaults.string(forKey: "trustedVPNPrefix") ?? "",
+                           dhcpDomain: defaults.string(forKey: "trustedDHCPDomain") ?? "",
+                           dhcpServerPrefix: defaults.string(forKey: "trustedDHCPServerPrefix") ?? "")
+        }
+        set {
+            defaults.set(newValue.vpnPrefix, forKey: "trustedVPNPrefix")
+            defaults.set(newValue.dhcpDomain, forKey: "trustedDHCPDomain")
+            defaults.set(newValue.dhcpServerPrefix, forKey: "trustedDHCPServerPrefix")
+        }
+    }
+    /// Settings → Rules: keep the rules in force after the app quits and after a restart (a LaunchDaemon runs
+    /// them). Off: they last while the app is open.
+    var rulesKeep: Bool {
+        get { defaults.bool(forKey: "rulesKeep") }
+        set { defaults.set(newValue, forKey: "rulesKeep") }
+    }
+    /// The helper has this app's rules loaded.
+    var rulesLoaded = false
+    var rulesTrusted: TrustedInterface?
+    let rulesKeepBox = NSButton(checkboxWithTitle: "Keep the rules in force after IP Guard quits and after a restart",
+                                target: nil, action: nil)
+    var rulesBusy = false
+    var rulesAgain = false
+    var rulesProblem = ""
+    var rulesList: RulesListController?
+    let rulesStatus = NSTextField(wrappingLabelWithString: "")
+    let trustVPNField = NSTextField()
+    let trustDomainField = NSTextField()
+    let trustServerField = NSTextField()
     // Settings → VPN
     let vpnNameField = NSTextField()
     let vpnServerField = NSTextField()
@@ -988,6 +1173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
             NSApp.terminate(nil)
             return
         }
+        // Opening at login, after the app was moved: point the agent at where the app is now.
+        if let exe = Bundle.main.executablePath, let agent = loginAgentExecutable(at: loginAgentURL()), agent != exe {
+            setOpenAtLogin(true, executable: exe)
+        }
         // A block left on by an earlier run (crash, rebuild) is kept only if the option is still on.
         if FileManager.default.fileExists(atPath: helperPath), runHelper(["status"]).out == "on" {
             if blockInIran { blocked = true; holding = true } else { runHelper(["unblock"]) }
@@ -1007,14 +1196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
         refresh(force: true)
         // An update brought a newer firewall helper (new rules or commands): install it now, once, rather
         // than blocking with the old one until the shield is turned off and on.
-        if blockInIran, blockMode == "all", FileManager.default.fileExists(atPath: helperPath), !helperUpToDate() {
+        let rulesOn = rules.contains(where: \.enabled)
+        if (blockInIran && blockMode == "all") || rulesOn, FileManager.default.fileExists(atPath: helperPath), !helperUpToDate() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 glog("firewall helper out of date: installing this version's")
                 if let err = installHelper(), !err.isEmpty { self.alert("Could not update the firewall helper", err) }
                 self.needsReapply = true
                 self.refresh(force: true)
+                self.applyRules()
             }
         }
+        // Rules left loaded by an earlier run are replaced by what is set now (or removed, when none is on).
+        applyRules()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
         lastSignature = networkSignature()
         // The path monitor only asks for a fresh check. It must not pause the internet: turning the
@@ -1042,6 +1235,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
             if sig != self.lastSignature { self.networkChanged() }
             // Learn the VPN servers: every second while blocked (a VPN connecting waits on it), else every 15 s.
             self.learnTick += 1
+            // Rules: the trusted network and the addresses behind the names are checked again every 10 s.
+            if self.learnTick % 10 == 0 { self.rulesTick() }
             if self.blockInIran, self.blocked || self.learnTick % 15 == 0 { self.learnServers() }
         }
         RunLoop.main.add(rt, forMode: .common)
@@ -1068,6 +1263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
     /// Quitting gives the internet back: the block only lasts while the app is watching.
     func applicationWillTerminate(_ n: Notification) {
         if blocked { runHelper(["unblock"]) }
+        if rulesLoaded, !rulesKeep { runHelper(["rules-off"]) }
     }
 
     /// Debug: write PNGs of the window and of the menu bar menu's details, then quit.
@@ -1313,6 +1509,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
         dk.target = self
         dk.isEnabled = dkState != .disconnecting
         menu.addItem(withTitle: "Show VPN Log", action: #selector(dkShowLog), keyEquivalent: "").target = self
+        if rules.contains(where: \.enabled) {
+            menu.addItem(.separator())
+            let state = menu.addItem(withTitle: "Rules: " + rulesText, action: nil, keyEquivalent: "")
+            state.isEnabled = false
+            menu.addItem(withTitle: "Rules…", action: #selector(openRulesSettings), keyEquivalent: "").target = self
+        }
         menu.addItem(.separator())
         let block = menu.addItem(withTitle: "Protect While IP Is in Iran", action: #selector(toggleBlock), keyEquivalent: "")
         block.target = self
@@ -1433,6 +1635,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
                                 target: self, action: #selector(showInDockChanged(_:)))
             dock.state = showInDock ? .on : .off
 
+            let login = NSButton(checkboxWithTitle: "Open IP Guard when you log in to this Mac",
+                                 target: self, action: #selector(openAtLoginChanged(_:)))
+            login.state = loginAgentExecutable(at: loginAgentURL()) != nil ? .on : .off
+
             let reset = NSButton(title: "Reset Everything…", target: self, action: #selector(resetEverything))
 
             let look = NSSegmentedControl(labels: ["System", "Light", "Dark"], trackingMode: .selectOne,
@@ -1480,6 +1686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
                 return g
             }
             let general = makeGrid([
+                [label("At login:"), login],
                 [label("Open at launch:"), start],
                 [label("Dock:"), dock],
                 [label("Menu bar:"), icon],
@@ -1498,7 +1705,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
 
             let tabs = NSTabView()
             tabs.delegate = self
-            for (title, grid) in [("General", general), ("Guard", guardGrid), ("VPN", makeVPNGrid(label))] {
+            for (title, grid) in [("General", general), ("Guard", guardGrid), ("VPN", makeVPNGrid(label)),
+                                  ("Rules", makeRulesGrid(label))] {
                 let pane = NSView()
                 grid.translatesAutoresizingMaskIntoConstraints = false
                 pane.addSubview(grid)
@@ -1536,6 +1744,175 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Settings → Rules
+
+    @objc func openRulesSettings() {
+        openSettings()
+        settingsTabs?.selectTabViewItem(withIdentifier: "Rules")
+    }
+
+    func makeRulesGrid(_ label: (String) -> NSTextField) -> NSGridView {
+        let list = RulesListController(rules: rules) { [weak self] new in
+            self?.rules = new
+            self?.rulesApplyFromSettings()
+        }
+        rulesList = list
+        let scroll = NSScrollView()
+        scroll.documentView = list.table
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.widthAnchor.constraint(equalToConstant: 400).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 130).isActive = true
+        let add = NSButton(title: "Add…", target: list, action: #selector(RulesListController.add))
+        let edit = NSButton(title: "Edit…", target: list, action: #selector(RulesListController.editSelected))
+        let remove = NSButton(title: "Remove", target: list, action: #selector(RulesListController.remove))
+        let buttons = NSStackView(views: [add, edit, remove])
+        buttons.spacing = 8
+
+        trustVPNField.placeholderString = "its address starts with, like 10.8."
+        trustDomainField.placeholderString = "DHCP domain, like corp.example.com"
+        trustServerField.placeholderString = "DHCP server starts with, like 172.20."
+        for f in [trustVPNField, trustDomainField, trustServerField] {
+            f.translatesAutoresizingMaskIntoConstraints = false
+            f.widthAnchor.constraint(equalToConstant: 400).isActive = true
+        }
+        rulesKeepBox.target = self
+        rulesKeepBox.action = #selector(rulesSave)
+        let apply = NSButton(title: "Apply", target: self, action: #selector(rulesSave))
+        apply.keyEquivalent = "\r"
+        rulesStatus.preferredMaxLayoutWidth = 400
+        rulesStatus.font = .systemFont(ofSize: 12, weight: .medium)
+        let note = NSTextField(wrappingLabelWithString:
+            "The trusted network is the VPN whose tunnel address starts as given (and carries all traffic), or the "
+            + "Wi-Fi or Ethernet whose DHCP lease matches. Blocking goes by IP address. "
+            + "Traffic through a proxy-mode VPN is not seen.")
+        note.font = .systemFont(ofSize: 11)
+        note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 400
+
+        let g = NSGridView(views: [
+            [label("Rules:"), scroll],
+            [NSGridCell.emptyContentView, buttons],
+            [label("Trusted VPN:"), trustVPNField],
+            [label("Trusted Wi-Fi:"), trustDomainField],
+            [NSGridCell.emptyContentView, trustServerField],
+            [NSGridCell.emptyContentView, rulesKeepBox],
+            [NSGridCell.emptyContentView, apply],
+            [label("Now:"), rulesStatus],
+            [NSGridCell.emptyContentView, note],
+        ])
+        g.column(at: 0).xPlacement = .trailing
+        g.rowAlignment = .firstBaseline
+        g.rowSpacing = 12
+        g.columnSpacing = 10
+        g.row(at: 0).rowAlignment = .none
+        g.row(at: 0).yPlacement = .top
+        rulesLoad()
+        return g
+    }
+
+    func rulesLoad() {
+        let n = trustedNetwork
+        trustVPNField.stringValue = n.vpnPrefix
+        trustDomainField.stringValue = n.dhcpDomain
+        trustServerField.stringValue = n.dhcpServerPrefix
+        rulesKeepBox.state = rulesKeep ? .on : .off
+        rulesList?.rules = rules
+        rulesList?.table.reloadData()
+        rulesRender()
+    }
+
+    var rulesText: String {
+        if !rulesProblem.isEmpty { return rulesProblem }
+        if rules.contains(where: \.enabled), !rulesLoaded { return rulesBusy ? "Loading the rules…" : "The rules are not in force." }
+        return rulesSummary(rules: rules, network: trustedNetwork, trusted: rulesTrusted)
+            + (rulesLoaded && rulesKeep ? " · kept after quitting" : "")
+    }
+
+    func rulesRender() {
+        rulesStatus.stringValue = rulesText
+        rulesStatus.textColor = rulesProblem.isEmpty ? .labelColor : .systemRed
+    }
+
+    @objc func rulesSave() {
+        func field(_ f: NSTextField) -> String { f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        trustedNetwork = TrustedNetwork(vpnPrefix: field(trustVPNField), dhcpDomain: field(trustDomainField),
+                                        dhcpServerPrefix: field(trustServerField))
+        rulesKeep = rulesKeepBox.state == .on
+        rulesApplyFromSettings()
+    }
+
+    /// After a change in Settings: installs the firewall helper if a rule needs it (one password prompt), then applies.
+    func rulesApplyFromSettings() {
+        rulesProblem = ""
+        if rules.contains(where: \.enabled), !helperUpToDate() {
+            if let err = installHelper() {
+                rulesProblem = err.isEmpty ? "The rules are not in force: the firewall helper was not installed." : err
+                rulesRender()
+                return
+            }
+        }
+        applyRules()
+    }
+
+    /// Hands the rules to the firewall helper, which loads them for the network the Mac is on (and, when they are
+    /// to be kept, installs the LaunchDaemon that goes on doing so without the app). No rule on: removes them.
+    func applyRules() {
+        let active = rules.contains(where: \.enabled)
+        if !active, !FileManager.default.fileExists(atPath: rulesStateDir) {
+            rulesLoaded = false
+            rulesRender()
+            return
+        }
+        guard helperUpToDate() else {
+            if active {
+                rulesProblem = "The rules are not in force: click Apply in Settings → Rules to install the firewall helper."
+                rulesRender()
+            }
+            return
+        }
+        if rulesBusy { rulesAgain = true; return }
+        rulesBusy = true
+        rulesRender()
+        let config = rulesConfig(rules: rules, network: trustedNetwork), keep = rulesKeep
+        Task.detached {
+            let r = runHelper(["rules-set"] + (keep ? ["--keep"] : []), input: config)
+            glog("rules: set keep=\(keep) active=\(active) ok=\(r.ok)" + (r.out.isEmpty ? "" : " | \(r.out)"))
+            await MainActor.run {
+                self.rulesBusy = false
+                self.rulesLoaded = r.ok && active
+                self.rulesProblem = r.ok ? "" : "The firewall helper could not load the rules: \(r.out)"
+                self.rulesReadState()
+                if self.rulesAgain { self.rulesAgain = false; self.applyRules() }
+            }
+        }
+    }
+
+    /// Every 10 seconds and on a network change. Rules that are kept are run by their LaunchDaemon: only their
+    /// state is read. Otherwise the app has the helper decide again for the network the Mac is on now.
+    func rulesTick() {
+        guard rulesLoaded else { return }
+        if rulesKeep { rulesReadState(); return }
+        guard !rulesBusy else { return }
+        rulesBusy = true
+        Task.detached {
+            let r = runHelper(["rules-run"])
+            if !r.ok { glog("rules: run failed | \(r.out)") }
+            await MainActor.run {
+                self.rulesBusy = false
+                self.rulesReadState()
+                if self.rulesAgain { self.rulesAgain = false; self.applyRules() }
+            }
+        }
+    }
+
+    /// What the helper last decided: on the trusted network or not.
+    func rulesReadState() {
+        rulesTrusted = parseRulesState((try? String(contentsOfFile: rulesStateDir + "/state", encoding: .utf8)) ?? "")
+        rulesRender()
     }
 
     // MARK: Settings → VPN
@@ -1595,6 +1972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
 
     func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
         if (item?.identifier as? String) == "VPN" { vpnLoad() }
+        if (item?.identifier as? String) == "Rules" { rulesLoad() }
     }
 
     /// Fills the VPN tab. Saved password and secret are never shown, only that they are there.
@@ -1770,6 +2148,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
     @objc func startModeChanged(_ s: NSPopUpButton) { startMode = startModes[max(0, s.indexOfSelectedItem)] }
     @objc func alwaysIconChanged(_ b: NSButton) { alwaysShowIcon = b.state == .on; applyMode() }
 
+    /// Settings → General: open at login. Only the LaunchAgent file is written or removed: macOS reads it at the
+    /// next login, and the app that is running now is left alone.
+    @objc func openAtLoginChanged(_ b: NSButton) {
+        let on = b.state == .on
+        guard let exe = Bundle.main.executablePath, setOpenAtLogin(on, executable: exe) else {
+            b.state = on ? .off : .on
+            alert("Could not change opening at login", "The file \(loginAgentURL().path) could not be \(on ? "written" : "removed").")
+            return
+        }
+        glog("open at login: \(on)")
+    }
+
     /// Removes everything IP Guard keeps: settings, the VPN's secrets, logs, and the helpers it installed (as root,
     /// so macOS asks for the password). The VPN disconnects, the internet is unblocked, and the app quits: like
     /// before it was ever installed, for a clean test.
@@ -1804,7 +2194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
         for item in [DKKeychain.username, DKKeychain.password, DKKeychain.totp] where DKKeychain.has(item) { DKKeychain.delete(item) }
         for d in [Bundle.main.bundleIdentifier, oldBundleID].compactMap({ $0 }) { defaults.removePersistentDomain(forName: d) }
         defaults.synchronize()
-        for f in [guardLog, dkLog] { try? FileManager.default.removeItem(atPath: f) }
+        for f in [guardLog, dkLog, loginAgentURL().path] { try? FileManager.default.removeItem(atPath: f) }
         exit(0)  // not NSApp.terminate: that would save the window's place again
     }
 
@@ -2324,6 +2714,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTabV
     func networkChanged() {
         glog("network changed: \(networkSignature())")
         lastSignature = networkSignature()
+        // Rules: decide again at once, and once more when the new route and DHCP lease have settled.
+        rulesTick()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.rulesTick() }
         netGen += 1
         vpnOnly = false  // decided again by the next check
         needsReapply = true  // new interfaces must be covered by the block
