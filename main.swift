@@ -666,8 +666,9 @@ func glog(_ line: String) {
     if let h = FileHandle(forWritingAtPath: guardLog) { h.seekToEndOfFile(); h.write(data); h.closeFile() }
 }
 
-/// Like resolveAddresses, but a host name that does not resolve right now (a new Wi-Fi without DNS yet)
-/// falls back to the addresses it had last time, so it is never silently left out of the block.
+/// Like resolveAddresses, but a host name keeps the addresses it had before as well (see rememberedAddresses), and
+/// one that does not resolve right now (a new Wi-Fi without DNS yet) still gets those, so it is never silently
+/// left out of the block.
 func resolveWithCache(_ text: String, wait: TimeInterval = 1.5) -> [String] {
     let d = UserDefaults.standard
     var cache = d.dictionary(forKey: "resolvedHosts") as? [String: [String]] ?? [:]
@@ -691,10 +692,14 @@ func resolveWithCache(_ text: String, wait: TimeInterval = 1.5) -> [String] {
     for item in items {
         var addrs = isName(item) ? got[item] ?? [] : [item]
         if isName(item) {
+            let before = cache[item] ?? []
             if addrs.isEmpty {
-                addrs = cache[item] ?? []
+                addrs = before
                 glog("resolve \(item): \(got[item] == nil ? "no answer in time" : "failed"), using cached \(addrs)")
             } else {
+                // Earlier answers stay open too: the same name can resolve to other addresses on another
+                // network or through the VPN, and the sign-in may look it up there.
+                addrs = rememberedAddresses(now: addrs, before: before)
                 cache[item] = addrs
             }
         }

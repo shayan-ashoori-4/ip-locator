@@ -97,3 +97,17 @@ func runGuardTests() {
     """
     checkEqual(lsofRemoteAddresses(lsof), ["203.0.113.7", "2001:db8::9"], "VPN server addresses from lsof")
 }
+
+func runRememberedAddressesTests() {
+    // A sign-in page behind a CDN: one network answers 198.51.100.x, the VPN's DNS answers 203.0.113.x. Both stay open.
+    checkEqual(rememberedAddresses(now: ["198.51.100.5", "198.51.100.6"], before: ["203.0.113.83"]),
+               ["198.51.100.5", "198.51.100.6", "203.0.113.83"], "new answer first, earlier one kept")
+    checkEqual(rememberedAddresses(now: ["203.0.113.83"], before: ["198.51.100.5", "203.0.113.83"]),
+               ["203.0.113.83", "198.51.100.5"], "each address once, newest first")
+    checkEqual(rememberedAddresses(now: ["1.1.1.1"], before: []), ["1.1.1.1"], "nothing cached yet")
+    let old = (1...20).map { "10.0.0.\($0)" }
+    let kept = rememberedAddresses(now: ["192.0.2.1"], before: old)
+    checkEqual(kept.count, maxRememberedAddresses, "capped")
+    checkEqual(kept.first, "192.0.2.1", "the newest answer is never dropped by the cap")
+    checkEqual(kept.last, "10.0.0.15", "the oldest are dropped first")
+}
