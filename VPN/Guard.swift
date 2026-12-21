@@ -119,3 +119,16 @@ func lsofRemoteAddresses(_ out: String) -> [String] {
     }
     return addrs
 }
+
+/// How many addresses IP Guard remembers for one host name.
+let maxRememberedAddresses = 16
+
+/// The addresses to keep for a host name: the ones it resolved to now first, then those it had before, each once,
+/// at most `limit`. A name can resolve differently on each network (a sign-in page behind a CDN answers one set
+/// on one Wi-Fi and another set through the VPN), and a lookup right after a network change often fails or comes
+/// from the network before. Keeping every recent answer open means the sign-in reaches its page on the first try.
+func rememberedAddresses(now: [String], before: [String], limit: Int = maxRememberedAddresses) -> [String] {
+    var out: [String] = []
+    for a in now + before where !out.contains(a) { out.append(a) }
+    return Array(out.prefix(limit))
+}

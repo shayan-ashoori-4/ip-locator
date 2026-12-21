@@ -31,6 +31,7 @@ let suites: [(String, () -> Void)] = [
     ("VPNSupport", runVPNSupportTests),
     ("Reconnect", runReconnectTests),
     ("Guard", runGuardTests),
+    ("RememberedAddresses", runRememberedAddressesTests),
     ("Migration", runMigrationTests),
     ("SecretStore", runSecretStoreTests),
 ]
