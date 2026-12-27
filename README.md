@@ -177,6 +177,7 @@ sudo /Library/PrivilegedHelperTools/iplocator-firewall rules-off
 - `iplocator-vpn-root`: the VPN helper.
 - `bundle-openconnect.sh`: puts openconnect and its libraries into the app.
 - `build.sh`: builds the app, its icon, the optional login item and the release files.
+- `.github/workflows/release.yml`: tests, builds and publishes a release on every merge to `main`. The patch number goes up by itself; label the pull request `minor` or `major` for a bigger step.
 - `tests/`: `run.sh` (unit tests), `check-bundle.sh`, `check-helper.sh`, `check-sso-fail.sh`, and `vpn-drop-test.sh`: cuts the connected VPN the way a server does, times the automatic reconnect and counts any request that got out without the tunnel.
 
 ## License

@@ -1,0 +1,99 @@
+# Every merge to main becomes a public release: tests, then the DMG and zip, then a GitHub release.
+# On a pull request the same build runs without publishing; its files are attached to the run.
+#
+# The version is the last tag with the patch number raised. For a bigger step, label a pull request
+# "minor" or "major" before merging it. To merge without a release, put [skip ci] in the merge commit.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', LICENSE]
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', LICENSE]
+
+# One release at a time, so two quick merges cannot pick the same version.
+concurrency:
+  group: release-${{ github.event_name == 'push' && 'main' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the version comes from the tags
+          persist-credentials: false
+
+      - name: Pick the version
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n 1p)
+          commits=$(git rev-list --first-parent "$last..HEAD")
+          [[ -n "$commits" ]] || { echo "::error::Nothing new since $last"; exit 1; }
+          # Labels of every pull request since the last release, not only the newest one.
+          labels=$(for sha in $commits; do
+            gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[] | select(.merged_at) | .labels[].name' || exit 1
+          done)
+          IFS=. read -r major minor patch <<< "${last#v}"
+          if grep -qx major <<< "$labels"; then version="$((major+1)).0.0"
+          elif grep -qx minor <<< "$labels"; then version="$major.$((minor+1)).0"
+          else version="$major.$minor.$((patch+1))"; fi
+          echo "$last -> $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install openconnect (vpnc-script and the certificate list come from it)
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install openconnect
+
+      - name: Test
+        run: |
+          tests/run.sh
+          tests/check-helper.sh
+          tests/check-sso-fail.sh
+
+      - name: Build
+        env:
+          IPGUARD_VERSION: ${{ steps.version.outputs.version }}
+        run: ./build.sh --dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: IP-Guard
+          path: dist/IP-Guard-*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Apart from the build, so that code from the repo never runs with a token that can write.
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: IP-Guard
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "IP Guard $VERSION" --generate-notes --latest
