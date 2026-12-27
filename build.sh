@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 NAME="IP Guard"
-VERSION="2.6.1"
+VERSION="${IPGUARD_VERSION:-2.6.1}"  # releases get theirs from .github/workflows/release.yml
 FINAL="$HOME/Applications/$NAME.app"
 BUILD="$(mktemp -d)"
 # Assemble in a temp folder, then swap: overwriting a signed binary in place makes macOS kill it.
