@@ -27,6 +27,15 @@ func physicalNetworkKey(_ signature: String) -> String {
     }.joined(separator: ";")
 }
 
+/// Whether an interface's address belongs in a networkSignature(). Virtual machine and container networks
+/// (bridge*, vmenet*: OrbStack, Docker, UTM, Parallels, Internet Sharing) and Apple's local-only links
+/// (AirDrop awdl*/llw*, ap*, anpi*) only reach this Mac's own VMs and nearby devices: they never change the
+/// public IP, and some come and go every few seconds, which would pause the internet each time.
+func countsForNetworkSignature(_ interface: String) -> Bool {
+    let local = ["lo", "bridge", "vmenet", "awdl", "llw", "ap", "anpi"]
+    return !local.contains { interface.hasPrefix($0) && interface.dropFirst($0.count).allSatisfy(\.isNumber) }
+}
+
 /// Addresses a VPN sends around its tunnel: host routes (`netstat -rn -f inet`) through the router of the
 /// Wi-Fi or Ethernet default route. They have to stay open, or the VPN's own excluded services break.
 func vpnExcludedHosts(routes: String) -> [String] {
