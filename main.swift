@@ -343,7 +343,7 @@ func networkSignature() -> String {
         while let cur = p {
             let name = String(cString: cur.pointee.ifa_name)
             if let a = cur.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET),
-               Int32(cur.pointee.ifa_flags) & IFF_UP != 0, !name.hasPrefix("lo") {
+               Int32(cur.pointee.ifa_flags) & IFF_UP != 0, countsForNetworkSignature(name) {
                 var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                 getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
                 parts.append("\(name)=\(String(cString: host))")

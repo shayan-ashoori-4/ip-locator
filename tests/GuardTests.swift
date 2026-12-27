@@ -20,6 +20,14 @@ func runGuardTests() {
                "only Wi-Fi and Ethernet")
     checkEqual(physicalNetworkKey(""), "", "no network")
 
+    // A VM or container network that comes and goes (OrbStack's bridge102) is not a network change.
+    for name in ["lo0", "bridge100", "bridge102", "vmenet2", "awdl0", "llw0", "ap1", "anpi0"] {
+        checkEqual(countsForNetworkSignature(name), false, "\(name) is local only")
+    }
+    for name in ["en0", "en5", "utun4", "ppp0", "ipsec0"] {
+        checkEqual(countsForNetworkSignature(name), true, "\(name) counts")
+    }
+
     // Addresses the VPN sends around the tunnel (host routes through the Wi-Fi router) stay open while blocked.
     let routes = """
     Routing tables
